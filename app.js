@@ -166,9 +166,27 @@ function openDetail(id) {
       openDetail(targetId);
     });
   });
-  document.querySelector("#editCoordButton").addEventListener("click", () => {
+  document.querySelector("#editCoordButton").addEventListener("click", async () => {
     const password = adminMode ? adminPassword : document.querySelector("#ownerPassword").value;
-    if (!password) { setOwnerMessage(languageSelect?.value === "ja" ? "登録パスワードを入力してください。" : "등록 비밀번호를 입력해 주세요."); return; }
+    if (!password) {
+      setOwnerMessage(languageSelect?.value === "ja" ? "登録パスワードを入力してください。" : "등록 비밀번호를 입력해 주세요.");
+      return;
+    }
+
+    const data = new FormData();
+    data.append("action", "verify-password");
+    data.append("id", item.id);
+    if (adminMode) data.append("admin_password", password);
+    else data.append("password", password);
+
+    setOwnerMessage(languageSelect?.value === "ja" ? "パスワードを確認しています…" : "비밀번호를 확인하고 있습니다.");
+    const result = await callFunction(data);
+
+    if (!result.ok) {
+      setOwnerMessage(result.error || "비밀번호가 일치하지 않습니다.");
+      return;
+    }
+
     detailDialog.close();
     openEditForm(item, password, adminMode);
   });
