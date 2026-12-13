@@ -284,7 +284,7 @@ async function cleanupImage(env, value, requestUrl) {
 async function cardsApi(request, env) {
   if (!env.DB) return json(500, { error: "Cloudflare D1 데이터베이스 바인딩(DB)이 필요합니다." });
   if (request.method === "GET") {
-    const { results = [] } = await env.DB.prepare("SELECT * FROM friends_card ORDER BY created_at DESC").all();
+    const { results = [] } = await env.DB.prepare("SELECT * FROM friends_card ORDER BY rowid DESC").all();
     return json(200, results);
   }
   if (request.method !== "POST") return json(405, { error: "지원하지 않는 요청입니다." });
