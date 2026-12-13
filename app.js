@@ -459,7 +459,6 @@ registerForm.addEventListener("submit", async e => {
   if (!String(data.get("nameKo") || "").trim()) missingFields.push("코디 이름 (한국어)");
   if (!String(data.get("nameJa") || "").trim()) missingFields.push("코디 이름 (일본어)");
   if (!String(data.get("xId") || "").trim()) missingFields.push("X ID");
-  if (!String(data.get("displayName") || "").trim()) missingFields.push("등록자 이름");
   if (!String(data.get("myCharacter") || "").trim()) missingFields.push("마이캐릭터명");
   if (missingFields.length) {
     const message = "빈칸이 존재합니다. 이대로 등록하겠습니까?\n\n비어 있는 항목: " + missingFields.join(", ");
