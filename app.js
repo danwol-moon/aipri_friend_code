@@ -57,7 +57,7 @@ function filteredCoords() {
     return (!q || haystack.includes(q)) && (!tagFilter.value || tags.includes(tagFilter.value));
   });
   if (sortFilter.value === "name") list.sort((a,b) => bestName(a).localeCompare(bestName(b),"ko"));
-  else list.sort((a,b) => (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0));
+  // 최신 등록순은 Worker가 D1 삽입 순서(rowid DESC)로 반환하므로 원래 순서를 유지합니다.
   return list;
 }
 function render() {
@@ -74,7 +74,7 @@ function render() {
         <img src="${escapeHtml(imageUrl(item.front_image_path))}" alt="프렌즈카드 이미지" loading="lazy">
         ${item.front_image_path === item.back_image_path ? "" : `<img src="${escapeHtml(imageUrl(item.back_image_path))}" alt="코디 이미지" loading="lazy">`}
       </div>
-      <div class="card-body"><span class="tag">${escapeHtml((languageSelect?.value === "ja" ? String(item.tag || "").split(",").map(v => ({ "프리마지":"プリマジ","히미프리":"ひみつのアイプリ","오네프리":"おねがい アイプリ","구미":"グミ","밀피":"ミルフィー","스페셜":"スペシャル" }[v.trim()] || v.trim())).join(" · ") : String(item.tag || "").split(",").join(" · ")))}</span><p class="card-title">${escapeHtml(bestName(item))}</p><p class="card-subtitle">${escapeHtml(item.my_character || "마이캐릭터 미입력")}</p><div class="card-meta">${escapeHtml([item.display_name, item.x_id].filter(Boolean).join(" · ") || "등록자 정보 미입력")}</div>${item.character_owner?`<p class="card-extra"><strong>기타</strong><br>${escapeHtml(item.character_owner)}</p>`:""}${adminMode?`<div class="admin-card-actions"><button type="button" data-admin-edit="${escapeHtml(item.id)}">수정</button><button type="button" class="danger-button" data-admin-delete="${escapeHtml(item.id)}">삭제</button></div>`:""}</div>
+      <div class="card-body"><span class="tag">${escapeHtml((languageSelect?.value === "ja" ? String(item.tag || "").split(",").map(v => ({ "프리마지":"プリマジ","히미프리":"ひみつのアイプリ","오네프리":"おねがい アイプリ","구미":"グミ","밀피":"ミルフィー","스페셜":"スペシャル" }[v.trim()] || v.trim())).join(" · ") : String(item.tag || "").split(",").join(" · ")))}</span><p class="card-title">${escapeHtml(bestName(item))}</p><p class="card-subtitle">${escapeHtml(item.my_character || "마이캐릭터 미입력")}</p>${item.x_id ? `<div class="card-meta">${escapeHtml(item.x_id)}</div>` : ""}${item.character_owner?`<p class="card-extra"><strong>기타</strong><br>${escapeHtml(item.character_owner)}</p>`:""}${adminMode?`<div class="admin-card-actions"><button type="button" data-admin-edit="${escapeHtml(item.id)}">수정</button><button type="button" class="danger-button" data-admin-delete="${escapeHtml(item.id)}">삭제</button></div>`:""}</div>
     </article>`).join("");
 }
 function similarity(a,b) {
@@ -144,7 +144,6 @@ function openDetail(id) {
     <div class="detail-info">
       <p><strong>${isJa ? "コーデ名（韓国語）" : "코디 이름 (일본어)"}</strong><br>${escapeHtml(secondaryName)}</p>
       <p><strong>${detailText.tag}</strong><br>${escapeHtml(visibleTags)}</p>
-      <p><strong>${detailText.registrant}</strong><br>${escapeHtml(item.display_name || "—")}</p>
       <p><strong>${detailText.xId}</strong><br>${escapeHtml(item.x_id || "—")}</p>
       <p><strong>${detailText.myCharacter}</strong><br>${escapeHtml(item.my_character || "—")}</p>
       ${item.character_owner ? '<p><strong>' + detailText.other + '</strong><br>' + escapeHtml(item.character_owner) + '</p>' : ""}
