@@ -174,10 +174,20 @@ function openDetail(id) {
     }
 
     const data = new FormData();
-    data.append("action", "verify-password");
+    data.append("action", "verify-proof");
     data.append("id", item.id);
+    data.append("purpose", "verify");
     if (adminMode) data.append("admin_password", password);
-    else data.append("password", password);
+    else {
+      try {
+        const proof = await makePasswordProof(item.id, password, "verify");
+        data.append("challenge_id", proof.challenge_id);
+        data.append("proof", proof.proof);
+      } catch (error) {
+        setOwnerMessage(error.message || "비밀번호 인증을 진행하지 못했습니다.");
+        return;
+      }
+    }
 
     setOwnerMessage(languageSelect?.value === "ja" ? "パスワードを確認しています…" : "비밀번호를 확인하고 있습니다.");
     const result = await callFunction(data);
@@ -195,7 +205,19 @@ function openDetail(id) {
     if (!password) { setOwnerMessage("등록 비밀번호를 입력해 주세요."); return; }
     if (!confirm(languageSelect?.value === "ja" ? "このフレンドカードを削除しますか？削除後は復元できません。" : "이 프렌즈카드를 삭제할까요? 삭제 후에는 복구할 수 없습니다.")) return;
     const data = new FormData();
-    data.append("action","delete"); data.append("id",item.id); if (adminMode) data.append("admin_password", password); else data.append("password", password);
+    data.append("action", "delete");
+    data.append("id", item.id);
+    if (adminMode) data.append("admin_password", password);
+    else {
+      try {
+        const proof = await makePasswordProof(item.id, password, "delete");
+        data.append("challenge_id", proof.challenge_id);
+        data.append("proof", proof.proof);
+      } catch (error) {
+        setOwnerMessage(error.message || "비밀번호 인증을 진행하지 못했습니다.");
+        return;
+      }
+    }
     setOwnerMessage(languageSelect?.value === "ja" ? "パスワードを確認して削除しています…" : "비밀번호 확인 및 삭제 중…");
     const result = await callFunction(data);
     if (result.ok) { detailDialog.close(); await loadCoords(); }
@@ -214,6 +236,41 @@ async function callFunction(formData) {
   } catch {
     return {ok:false,error:"Cloudflare 서버에 연결하지 못했습니다. 인터넷과 Worker 설정을 확인해 주세요."};
   }
+}
+
+// PBKDF2 310,000회는 브라우저 Web Crypto에서 계산합니다.
+// Worker에는 비밀번호나 재사용 가능한 PBKDF2 결과를 보내지 않고, 1회용 nonce의 HMAC 증명만 보냅니다.
+function bytesFromHex(value) {
+  return new Uint8Array(String(value).match(/.{2}/g).map(part => parseInt(part, 16)));
+}
+function bytesToHex(bytes) {
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+async function deriveCardPasswordKey(password, saltHex) {
+  const material = await crypto.subtle.importKey(
+    "raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]
+  );
+  return new Uint8Array(await crypto.subtle.deriveBits({
+    name: "PBKDF2", salt: bytesFromHex(saltHex), iterations: 310000, hash: "SHA-256"
+  }, material, 256));
+}
+async function makePasswordProof(id, password, purpose) {
+  const challengeForm = new FormData();
+  challengeForm.append("action", "password-challenge");
+  challengeForm.append("id", id);
+  const challenge = await callFunction(challengeForm);
+  if (!challenge.ok) throw new Error(challenge.error || "비밀번호 인증을 시작하지 못했습니다.");
+  const derived = await deriveCardPasswordKey(password, challenge.salt);
+  const key = await crypto.subtle.importKey("raw", derived, {name:"HMAC", hash:"SHA-256"}, false, ["sign"]);
+  const message = `friends-card-v1|${purpose}|${id}|${challenge.challenge_id}|${challenge.nonce}`;
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return {challenge_id:challenge.challenge_id, proof:bytesToHex(signature)};
+}
+async function makeNewCardCredential(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = bytesToHex(salt);
+  const derived = await deriveCardPasswordKey(password, saltHex);
+  return {salt:saltHex, hash:bytesToHex(derived)};
 }
 function resetFileRequirements(isEdit) {
   registerForm.elements.front.required = false;
@@ -413,7 +470,25 @@ registerForm.addEventListener("submit", async e => {
   payload.append("action", currentEditId ? "update" : "create");
   if (currentEditId) payload.append("id", currentEditId);
   if (registerForm.dataset.adminEdit === "true") payload.append("admin_password", adminPassword);
-  else payload.append("password", String(data.get("password")||""));
+  else if (currentEditId) {
+    try {
+      const proof = await makePasswordProof(currentEditId, String(data.get("password") || ""), "update");
+      payload.append("challenge_id", proof.challenge_id);
+      payload.append("proof", proof.proof);
+    } catch (error) {
+      formMessage.textContent = error.message || "비밀번호 인증을 진행하지 못했습니다.";
+      return;
+    }
+  } else {
+    try {
+      const credential = await makeNewCardCredential(String(data.get("password") || ""));
+      payload.append("password_salt", credential.salt);
+      payload.append("password_hash", credential.hash);
+    } catch (error) {
+      formMessage.textContent = error.message || "비밀번호를 안전하게 처리하지 못했습니다.";
+      return;
+    }
+  }
   payload.append("name_ko", String(data.get("nameKo")||"").trim());
   payload.append("name_ja", String(data.get("nameJa")||"").trim());
   payload.append("tag", tags.join(","));

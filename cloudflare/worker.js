@@ -126,8 +126,6 @@ async function signAndDelete(env, key) {
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const ALLOWED_TAGS = new Set(["프리마지", "히미프리", "오네프리", "밀피", "구미", "스페셜"]);
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-const ITERATIONS = 310000;
-
 function field(form, name, max = 200) {
   return String(form.get(name) ?? "").trim().slice(0, max);
 }
@@ -140,21 +138,48 @@ function constantTimeEqual(a, b) {
   return diff === 0;
 }
 function fromHex(value) {
-  if (!/^(?:[0-9a-f]{2})+$/i.test(value)) return new Uint8Array();
-  return new Uint8Array(value.match(/.{2}/g).map(v => parseInt(v, 16)));
+  if (!/^(?:[0-9a-f]{2})+$/i.test(String(value || ""))) return new Uint8Array();
+  return new Uint8Array(String(value).match(/.{2}/g).map(v => parseInt(v, 16)));
 }
-async function passwordHash(password, saltHex) {
-  const salt = saltHex ? fromHex(saltHex) : crypto.getRandomValues(new Uint8Array(16));
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256" }, key, 256);
-  return { salt: hex(salt), hash: hex(new Uint8Array(bits)) };
+function randomHex(bytes = 32) {
+  return hex(crypto.getRandomValues(new Uint8Array(bytes)));
 }
-async function checkCardPassword(env, id, password) {
-  const row = await env.DB.prepare("SELECT password_salt,password_hash FROM coord_credentials WHERE coord_id=?").bind(id).first();
-  if (!row) return false;
-  const candidate = await passwordHash(password, row.password_salt);
-  return constantTimeEqual(candidate.hash, row.password_hash);
+async function issuePasswordChallenge(env, id) {
+  const row = await env.DB.prepare(
+    "SELECT password_salt FROM coord_credentials WHERE coord_id=?"
+  ).bind(id).first();
+  if (!row || fromHex(row.password_salt).length !== 16) return null;
+  const challengeId = crypto.randomUUID();
+  const nonce = randomHex(32);
+  const key = "pw_challenge:" + challengeId;
+  await env.DB.prepare(
+    "INSERT INTO app_settings (setting_key,setting_value,updated_at) VALUES (?,?,?)"
+  ).bind(key, id + "|" + nonce, new Date().toISOString()).run();
+  return { salt: row.password_salt, challenge_id: challengeId, nonce };
 }
+async function verifyPasswordProof(env, id, form, purpose) {
+  const challengeId = String(form.get("challenge_id") || "");
+  const proof = String(form.get("proof") || "").toLowerCase();
+  if (!/^[0-9a-f-]{36}$/i.test(challengeId) || !/^[0-9a-f]{64}$/i.test(proof)) return false;
+  const key = "pw_challenge:" + challengeId;
+  const challenge = await env.DB.prepare(
+    "SELECT setting_value,updated_at FROM app_settings WHERE setting_key=?"
+  ).bind(key).first();
+  // Consume every challenge, whether it succeeds or fails, to prevent replay.
+  if (challenge) await env.DB.prepare("DELETE FROM app_settings WHERE setting_key=?").bind(key).run();
+  if (!challenge || challenge.setting_value.split("|")[0] !== id) return false;
+  const age = Date.now() - Date.parse(challenge.updated_at || "");
+  if (!Number.isFinite(age) || age < 0 || age > 120000) return false;
+  const row = await env.DB.prepare(
+    "SELECT password_hash FROM coord_credentials WHERE coord_id=?"
+  ).bind(id).first();
+  if (!row || !/^[0-9a-f]{64}$/i.test(row.password_hash || "")) return false;
+  const nonce = challenge.setting_value.split("|")[1] || "";
+  const message = "friends-card-v1|" + purpose + "|" + id + "|" + challengeId + "|" + nonce;
+  const expected = hex(await hmac(fromHex(row.password_hash), message));
+  return constantTimeEqual(expected, proof);
+}
+
 async function checkAdminRateLimit(env, request) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   const key = "admin_attempts:" + await sha256(new TextEncoder().encode(ip));
@@ -276,13 +301,35 @@ async function cardsApi(request, env) {
     await env.DB.prepare("DELETE FROM app_settings WHERE setting_key=?").bind(limit.key).run();
     return json(200, { ok: true });
   }
+  if (action === "password-challenge") {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return json(400, { error: "코디 ID가 올바르지 않습니다." });
+    const current = await env.DB.prepare("SELECT id FROM friends_card WHERE id=?").bind(id).first();
+    if (!current) return json(404, { error: "프렌즈카드를 찾을 수 없습니다." });
+    const challenge = await issuePasswordChallenge(env, id);
+    if (!challenge) return json(404, { error: "등록 비밀번호 정보를 찾을 수 없습니다." });
+    return json(200, { ok: true, ...challenge });
+  }
+  if (action === "verify-proof") {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return json(400, { error: "코디 ID가 올바르지 않습니다." });
+    const current = await env.DB.prepare("SELECT id FROM friends_card WHERE id=?").bind(id).first();
+    if (!current) return json(404, { error: "프렌즈카드를 찾을 수 없습니다." });
+    if (isAdmin) return json(200, { ok: true });
+    const purpose = field(form, "purpose", 20);
+    if (!["verify", "update", "delete"].includes(purpose)) return json(400, { error: "인증 요청이 올바르지 않습니다." });
+    if (!(await verifyPasswordProof(env, id, form, purpose))) return json(403, { error: "비밀번호가 일치하지 않습니다." });
+    return json(200, { ok: true });
+  }
   if (action === "create") {
     if (!(await checkCreateRateLimit(env, request))) return json(429, { error: "등록 요청이 너무 많습니다. 1시간 후 다시 시도해 주세요." });
     const name_ko = field(form, "name_ko", 100), name_ja = field(form, "name_ja", 100);
     const tags = field(form, "tag", 200).split(",").map(v => v.trim()).filter(Boolean);
     if (!name_ko && !name_ja) return json(400, { error: "한국어 또는 일본어 코디 이름을 입력해 주세요." });
     if (!tags.length || tags.some(v => !ALLOWED_TAGS.has(v))) return json(400, { error: "태그를 하나 이상 올바르게 선택해 주세요." });
-    if (password.length < 4 || password.length > 200) return json(400, { error: "비밀번호는 4~200자로 입력해 주세요." });
+    const passwordSalt = field(form, "password_salt", 32).toLowerCase();
+    const passwordHashValue = field(form, "password_hash", 64).toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(passwordSalt) || !/^[0-9a-f]{64}$/.test(passwordHashValue)) {
+      return json(400, { error: "비밀번호 인증 데이터를 만들지 못했습니다. 다시 시도해 주세요." });
+    }
     const frontFile = form.get("front"), backFile = form.get("back");
     const frontUrl = field(form, "front_url", 2000), backUrl = field(form, "back_url", 2000);
     if (!(frontFile instanceof File && frontFile.size) && !frontUrl) return json(400, { error: "프렌즈카드 이미지는 필수입니다." });
@@ -296,12 +343,11 @@ async function cardsApi(request, env) {
       if (!front) front = back;
       if (!back) back = front;
       if (!front) throw new Error("프렌즈카드 이미지를 저장하지 못했습니다.");
-      const credential = await passwordHash(password);
       const batch = await env.DB.batch([
         env.DB.prepare("INSERT INTO friends_card (id,name_ko,name_ja,tag,front_image_path,back_image_path,x_id,display_name,my_character,character_owner) VALUES (?,?,?,?,?,?,?,?,?,?)")
           .bind(newId,name_ko,name_ja,tags.join(","),front,back,field(form,"x_id",80),field(form,"display_name",80),field(form,"my_character",80),field(form,"character_owner",100)),
         env.DB.prepare("INSERT INTO coord_credentials (coord_id,password_salt,password_hash) VALUES (?,?,?)")
-          .bind(newId,credential.salt,credential.hash)
+          .bind(newId,passwordSalt,passwordHashValue)
       ]);
       return json(201, { ok:true, id:newId, message:"프렌즈카드가 등록되었습니다." });
     } catch (error) {
@@ -312,8 +358,10 @@ async function cardsApi(request, env) {
   }
   if (action !== "update" && action !== "delete") return json(400, { error:"지원하지 않는 작업입니다." });
   if (!/^[0-9a-f-]{36}$/i.test(id)) return json(400, { error:"코디 ID가 올바르지 않습니다." });
-  if (!isAdmin && (password.length < 4 || password.length > 200)) return json(400, { error:"등록 비밀번호를 4자 이상 입력해 주세요." });
-  if (!isAdmin && !(await checkCardPassword(env,id,password))) return json(403, { error:"비밀번호가 일치하지 않습니다." });
+  if (!isAdmin) {
+    const purpose = action === "delete" ? "delete" : "update";
+    if (!(await verifyPasswordProof(env, id, form, purpose))) return json(403, { error:"비밀번호가 일치하지 않습니다." });
+  }
   const current = await env.DB.prepare("SELECT * FROM friends_card WHERE id=?").bind(id).first();
   if (!current) return json(404, { error:"프렌즈카드를 찾을 수 없습니다." });
   if (action === "delete") {
