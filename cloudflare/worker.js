@@ -357,7 +357,12 @@ async function cardsApi(request, env) {
           .bind(newId,passwordSalt,passwordHashValue)
       ]);
       // 카드와 비밀번호 정보가 정상 저장된 경우에만 등록 횟수를 기록합니다.
-      await recordSuccessfulCreate(env, createLimit.key);
+      try {
+        await recordSuccessfulCreate(env, createLimit.key);
+      } catch (rateLimitError) {
+        // 집계 실패가 이미 완료된 카드 등록을 실패로 되돌리거나 이미지를 삭제하지 않도록 분리합니다.
+        console.error("Create rate-limit counter update failed", rateLimitError);
+      }
       return json(201, { ok:true, id:newId, message:"프렌즈카드가 등록되었습니다." });
     } catch (error) {
       for (const path of uploaded) await cleanupImage(env,path,request.url);
