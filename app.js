@@ -57,7 +57,7 @@ function filteredCoords() {
     return (!q || haystack.includes(q)) && (!tagFilter.value || tags.includes(tagFilter.value));
   });
   if (sortFilter.value === "name") list.sort((a,b) => bestName(a).localeCompare(bestName(b),"ko"));
-  else list.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+  else list.sort((a,b) => (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0));
   return list;
 }
 function render() {
@@ -417,8 +417,8 @@ function openEditForm(item, password, isAdmin = false) {
   // 수정 화면을 열면 기존 이미지도 미리보기로 표시합니다.
   const frontPath = String(item.front_image_path || "");
   const backPath = String(item.back_image_path || "");
-  if (/^https?:\/\//i.test(frontPath)) registerForm.elements.frontUrl.value = frontPath;
-  if (backPath && backPath !== frontPath && /^https?:\/\//i.test(backPath)) registerForm.elements.backUrl.value = backPath;
+  // 기존 이미지 URL은 입력란에 넣지 않습니다. 미리보기만 표시하고,
+  // 사용자가 새 파일이나 새 URL을 지정하지 않으면 Worker가 기존 이미지를 그대로 유지합니다.
   const frontBox = registerForm.elements.front.closest(".upload-box");
   const backBox = registerForm.elements.back.closest(".upload-box");
   if (frontPath) showImagePreview(frontBox, imageUrl(frontPath));
