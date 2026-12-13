@@ -344,8 +344,8 @@ async function cardsApi(request, env) {
       if (!back) back = front;
       if (!front) throw new Error("프렌즈카드 이미지를 저장하지 못했습니다.");
       const batch = await env.DB.batch([
-        env.DB.prepare("INSERT INTO friends_card (id,name_ko,name_ja,tag,front_image_path,back_image_path,x_id,display_name,my_character,character_owner) VALUES (?,?,?,?,?,?,?,?,?,?)")
-          .bind(newId,name_ko,name_ja,tags.join(","),front,back,field(form,"x_id",80),field(form,"display_name",80),field(form,"my_character",80),field(form,"character_owner",100)),
+        env.DB.prepare("INSERT INTO friends_card (id,name_ko,name_ja,tag,front_image_path,back_image_path,x_id,display_name,my_character,character_owner,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+          .bind(newId,name_ko,name_ja,tags.join(","),front,back,field(form,"x_id",80),field(form,"display_name",80),field(form,"my_character",80),field(form,"character_owner",100),new Date().toISOString()),
         env.DB.prepare("INSERT INTO coord_credentials (coord_id,password_salt,password_hash) VALUES (?,?,?)")
           .bind(newId,passwordSalt,passwordHashValue)
       ]);
