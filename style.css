@@ -76,3 +76,7 @@ body.admin-entry-visible #adminModeButton{display:inline-flex}
 /* FRIENDS CARD LIST label and count on one line */
 .section-heading .list-eyebrow{display:flex;align-items:center;gap:12px;font-size:clamp(20px,2.7vw,30px);font-weight:800;line-height:1.2;white-space:nowrap;margin:0}
 .section-heading .list-eyebrow #resultCount{font-size:.78em;color:var(--pink-dark);font-weight:800}
+
+
+/* 등록자 이름 입력칸은 화면에서만 숨깁니다. 데이터와 수정 호환성을 위해 필드는 유지합니다. */
+#registerForm .form-grid label:has(input[name="displayName"]){display:none!important}
