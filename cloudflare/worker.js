@@ -194,15 +194,21 @@ async function checkAdminRateLimit(env, request) {
 }
 async function checkCreateRateLimit(env, request) {
   const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-  const key = "create_attempts:" + await sha256(new TextEncoder().encode(ip));
-  const now = Date.now();
+  // v2: 실패한 등록 시도는 세지 않고, 성공한 등록만 별도로 집계합니다.
+  const key = "create_success_v2:" + await sha256(new TextEncoder().encode(ip));
   const row = await env.DB.prepare("SELECT setting_value, updated_at FROM app_settings WHERE setting_key=?").bind(key).first();
   const last = row?.updated_at ? Date.parse(row.updated_at) : 0;
-  const count = last && now - last < 60 * 60 * 1000 ? Number(row.setting_value || 0) : 0;
-  if (count >= 12) return false;
-  await env.DB.prepare("INSERT INTO app_settings (setting_key,setting_value,updated_at) VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value,updated_at=excluded.updated_at")
-    .bind(key, String(count + 1)).run();
-  return true;
+  const count = last && Date.now() - last < 60 * 60 * 1000 ? Number(row.setting_value || 0) : 0;
+  return { allowed: count < 12, key };
+}
+async function recordSuccessfulCreate(env, key) {
+  await env.DB.prepare(
+    "INSERT INTO app_settings (setting_key,setting_value,updated_at) VALUES (?, '1', strftime('%Y-%m-%dT%H:%M:%fZ','now')) " +
+    "ON CONFLICT(setting_key) DO UPDATE SET " +
+    "setting_value=CASE WHEN julianday('now') - julianday(app_settings.updated_at) < 1.0/24 " +
+    "THEN CAST(app_settings.setting_value AS INTEGER) + 1 ELSE 1 END, " +
+    "updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+  ).bind(key).run();
 }
 function adminAllowed(env, form) {
   const configured = env.FRIENDS_CARD_ADMIN_PASSWORD || "";
@@ -320,7 +326,8 @@ async function cardsApi(request, env) {
     return json(200, { ok: true });
   }
   if (action === "create") {
-    if (!(await checkCreateRateLimit(env, request))) return json(429, { error: "등록 요청이 너무 많습니다. 1시간 후 다시 시도해 주세요." });
+    const createLimit = await checkCreateRateLimit(env, request);
+    if (!createLimit.allowed) return json(429, { error: "최근 1시간 동안 등록된 카드가 12개를 초과했습니다. 잠시 후 다시 시도해 주세요." });
     const name_ko = field(form, "name_ko", 100), name_ja = field(form, "name_ja", 100);
     const tags = field(form, "tag", 200).split(",").map(v => v.trim()).filter(Boolean);
     if (!name_ko && !name_ja) return json(400, { error: "한국어 또는 일본어 코디 이름을 입력해 주세요." });
@@ -349,6 +356,8 @@ async function cardsApi(request, env) {
         env.DB.prepare("INSERT INTO coord_credentials (coord_id,password_salt,password_hash) VALUES (?,?,?)")
           .bind(newId,passwordSalt,passwordHashValue)
       ]);
+      // 카드와 비밀번호 정보가 정상 저장된 경우에만 등록 횟수를 기록합니다.
+      await recordSuccessfulCreate(env, createLimit.key);
       return json(201, { ok:true, id:newId, message:"프렌즈카드가 등록되었습니다." });
     } catch (error) {
       for (const path of uploaded) await cleanupImage(env,path,request.url);
