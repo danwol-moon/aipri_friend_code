@@ -27,7 +27,12 @@ function isConfigured() {
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
-function bestName(item) { return item.name_ko || item.name_ja || "이름 없는 프렌즈카드"; }
+function bestName(item) {
+  const isJa = languageSelect?.value === "ja";
+  return isJa
+    ? (item.name_ja || item.name_ko || "名前のないフレンドカード")
+    : (item.name_ko || item.name_ja || "이름 없는 프렌즈카드");
+}
 function imageUrl(path) {
   if (/^https?:\/\//i.test(String(path || ""))) return String(path);
   return `${LEGACY_IMAGE_BASE}/${String(path || "").split("/").map(encodeURIComponent).join("/")}`;
